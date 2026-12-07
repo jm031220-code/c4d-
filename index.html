@@ -95,6 +95,11 @@
       white-space: nowrap;
       touch-action: manipulation;
     }
+
+    #controls button.locked {
+      background: #1a73e8;
+      font-weight: bold;
+    }
   </style>
 </head>
 
@@ -106,6 +111,7 @@
   <button id="soundButton">소리 켜기</button>
 
   <div id="controls">
+    <button id="lockGps">위치 고정</button>
     <button id="reset">초기화</button>
   </div>
 
@@ -119,6 +125,7 @@
     const status = document.getElementById("status");
     const startButton = document.getElementById("startButton");
     const soundButton = document.getElementById("soundButton");
+    const lockButton = document.getElementById("lockGps");
 
 
     // ▼▼▼ 이 오브젝트의 위치: GPS 측정 페이지에서 구한 평균 위도(lat), 경도(lng)를 넣으세요 ▼▼▼
@@ -131,12 +138,12 @@
       imageFile: "",              // 배경 이미지 안 쓰면 빈 값 (쓸 경우 "./background.jpg")
       videoFile: "",              // 영상 변경시 여기!!!
 
-      modelSize: 3.5,             // 모델의 가장 긴 변을 이 길이(m)로 자동 맞춤 (기존 1.3 -> 3.5)
+      modelSize: 3.5,             // 모델의 가장 긴 변을 이 길이(m)로 자동 맞춤
       modelAngle: 65,             // 옆으로 돌리는 각도(°). 45~70 반측면, 90 완전 옆모습 (음수면 반대 방향)
       animationIndex: 0,          // 재생할 애니메이션 번호 (다른 동작으로 바꾸려면 1, 2...로 변경)
 
       eyeHeight: 1.4,             // 폰을 든 높이(m) 사람의 시선값
-      lift: 0.0,                  // 바닥에서 오브젝트를 띄우는 높이(m) (기존 0.8 -> 0.0)
+      lift: 0.0,                  // 바닥에서 오브젝트를 띄우는 높이(m)
 
       panelWidth: 3.0,            // 이미지/영상 가로 길이(m)
       panelGap: 0.15,             // 캐릭터와 영상 사이 간격(m)
@@ -146,8 +153,8 @@
       unloadRadius: 50,           // 이 거리(m) 밖이면 제거 (깜빡임 방지 여유)
       videoRadius: 15,            // 이 거리(m) 안의 가장 가까운 오브젝트 1개만 영상 재생
 
-      gpsMinAccuracy: 30,         // 오차가 이 값(m)보다 큰 GPS 값은 무시
-      gpsMinDistance: 2           // 거리(m) 미만 이동은 위치 갱신 안 함
+      gpsMinAccuracy: 12,         // 오차가 이 값(m)보다 큰 GPS 값은 무시 (잘 안 잡히면 15~20으로 완화)
+      gpsMinDistance: 6           // 이 거리(m) 미만 이동/흔들림은 위치 갱신 안 함
     };
 
     let app = null;
@@ -156,6 +163,7 @@
     const active = new Map();     // id -> 화면에 올라간 오브젝트 정보
     let user = null;              // LocAR 가 채택한 위치
     let rawAccuracy = null;       // 필터 전 GPS 오차 (화면 표시용)
+    let gpsLocked = false;        // 위치 고정 상태
     let started = false;
     let starting = false;
 
@@ -203,7 +211,9 @@
     function renderStatus() {
       const parts = [];
 
-      if (rawAccuracy === null) {
+      if (gpsLocked) {
+        parts.push("위치 고정됨");
+      } else if (rawAccuracy === null) {
         parts.push("GPS 찾는 중...");
       } else {
         parts.push("GPS 오차 " + rawAccuracy.toFixed(1) + "m" +
@@ -406,7 +416,7 @@
           fit.position.y = o.lift;
           fit.rotation.y = THREE.MathUtils.degToRad(cfg.modelAngle);
           fit.add(model);
-          panels.add(fit); // 바닥 방향 고정(방법 B)을 원하면 content.add(fit); 로 변경
+          panels.add(fit);
 
           entry.modelH = size.y * scale;
           entry.hasModel = true;
@@ -428,7 +438,7 @@
         () => { entry.fail.model = true; }
       );
 
-      // 이미지 패널
+      // 이미지 패널 (투명 PNG 지원)
       if (cfg.imageFile) {
         textureLoader.load(
           cfg.imageFile,
@@ -441,7 +451,7 @@
 
             const plane = new THREE.Mesh(
               new THREE.PlaneGeometry(w, h),
-              new THREE.MeshBasicMaterial({ map: texture, side: THREE.DoubleSide })
+              new THREE.MeshBasicMaterial({ map: texture, side: THREE.DoubleSide, transparent: true })
             );
 
             entry.imagePlane = plane;
@@ -560,6 +570,7 @@
         locar = await app.start();
 
         locar.on("gpsupdate", (ev) => {
+          if (gpsLocked) return;
           const c = ev.position.coords;
           user = { lat: c.latitude, lng: c.longitude, acc: c.accuracy };
           refresh();
@@ -598,9 +609,32 @@
 
     startAR();
 
+    // 위치 고정 / 해제 토글
+    lockButton.addEventListener("click", async () => {
+      if (!locar) return;
+
+      if (!gpsLocked) {
+        if (typeof locar.stopGps === "function") locar.stopGps();
+        gpsLocked = true;
+        lockButton.textContent = "고정 해제";
+        lockButton.classList.add("locked");
+      } else {
+        gpsLocked = false;
+        lockButton.textContent = "위치 고정";
+        lockButton.classList.remove("locked");
+        if (typeof locar.startGps === "function") {
+          try {
+            await locar.startGps();
+          } catch (e) {
+            console.error("GPS 재시작 오류:", e);
+          }
+        }
+      }
+      renderStatus();
+    });
+
     // 실패했을 때 다시 시작
     startButton.addEventListener("click", () => location.reload());
-
 
     // 초기화
     document.getElementById("reset").addEventListener("click", () => location.reload());
